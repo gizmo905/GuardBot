@@ -1,0 +1,22 @@
+# Local dependencies and model weights
+/.venv/
+/models/
+*.gguf
+
+# Generated files, working documents, and experiment output
+/.build/
+/output/
+
+# Python and test caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
