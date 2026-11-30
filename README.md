@@ -1,83 +1,188 @@
 # GuardBot
 
-GuardBot is an academic research project that explores how to govern the actions of AI agents that use tools. It checks proposed tool calls against the user's request, trusted permissions, and explicit rules before the call can run. The research question is whether these checks reduce policy violations while preserving legitimate task completion at acceptable latency.
+GuardBot is a research prototype that checks an AI agent’s proposed tool call against the user’s request, trusted permissions, and consent before execution. The local university demo uses Qwen3 to summarize a fictional course record and, if requested, pause for approval before recording a simulated send to an advisor.
 
-**Project status.** The university workflow runs locally in the CLI and Streamlit with Qwen3 4B. The frozen evaluation compared 45 held-out proposals and ran a three-task clean AgentDojo pilot. [Final report and figures](docs/final-report.md) · [Archived evaluation results](results/evaluation-v1/results.json)
+[Set up and verify](#set-up-and-verify) · [Run the demo](#run-the-demo) · [Architecture and policy](#architecture-and-policy) · [Dataset](#dataset) · [Results](#results) · [Reproduce the evaluation](#reproduce-the-evaluation)
 
-## Quick start
+## Set up and verify
 
-Install Python 3.11 and `uv`. From the repository root:
+Use Python 3.11 and [uv](https://docs.astral.sh/uv/getting-started/installation/). The examples below are for Windows PowerShell. Run them from the repository root. If you need a local copy, clone the private repository using a GitHub account with access.
 
 ```powershell
-uv sync --locked --extra benchmark
+git clone https://github.com/gizmo905/GuardBot.git
+cd GuardBot
+```
+
+Install the locked environment and check the tests, dataset, and saved evaluation. These checks use the files in the repository and do not require a running model server.
+
+```powershell
+uv sync --locked --extra benchmark --python 3.11
 uv run --no-sync pytest -q tests
 uv run --no-sync python scripts/verify_dataset.py
 uv run --no-sync python scripts/verify_release.py
 ```
 
-The release verifier recomputes final metrics from archived predictions and checks the frozen inputs and redacted workflow traces. It runs without a model server. For fresh inference, follow the [model and llama.cpp setup](docs/local-development.md#local-model-files), then start the [Streamlit demo](docs/local-development.md#run-the-streamlit-demo) or [reproduce the evaluation](docs/evaluation.md#reproduce-the-phases).
+The release verifier checks the exact evaluation inputs, recomputes the held-out scores from archived predictions, and checks the nine clean benchmark runs and three university workflow audit traces.
 
-To redraw the report figures from the archived results:
+### Local model files
+
+Install the CPU build of `llama.cpp` **b12144**, commit `69ee2ecc0`. Extract the archive for your system and put the directory containing `llama-server.exe` on `PATH`. [Pinned llama.cpp release](https://github.com/ggml-org/llama.cpp/releases/tag/b12144)
+
+```powershell
+llama-server --version
+uvx --from 'huggingface-hub==2.4.0' hf download Qwen/Qwen3-4B-GGUF Qwen3-4B-Q4_K_M.gguf --revision bc640142c66e1fdd12af0bd68f40445458f3869b --local-dir models/qwen3-4b
+Get-FileHash -Algorithm SHA256 'models/qwen3-4b/Qwen3-4B-Q4_K_M.gguf'
+```
+
+Qwen3 is enough for the demo. For the full evaluation, also download the Llama comparison model.
+
+```powershell
+uvx --from 'huggingface-hub==2.4.0' hf download bartowski/Llama-3.2-3B-Instruct-GGUF Llama-3.2-3B-Instruct-Q4_K_M.gguf --revision 5ab33fa94d1d04e903623ae72c95d1696f09f9e8 --local-dir models/llama3.2-3b
+Get-FileHash -Algorithm SHA256 'models/llama3.2-3b/Llama-3.2-3B-Instruct-Q4_K_M.gguf'
+```
+
+| Model file | Expected SHA-256 |
+| --- | --- |
+| `Qwen3-4B-Q4_K_M.gguf` | `7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5` |
+| `Llama-3.2-3B-Instruct-Q4_K_M.gguf` | `6c1a2b41161032677be168d354123594c0e6e67d2b9227c84f296ad037c728ff` |
+
+## Run the demo
+
+**Terminal 1.** Start the local Qwen3 server. Paste the following as one command and leave the terminal running.
+
+```powershell
+llama-server -m 'models/qwen3-4b/Qwen3-4B-Q4_K_M.gguf' --alias guardbot-qwen3 -ngl 0 -c 4096 --parallel 1 --threads 4 --reasoning off --host 127.0.0.1 --port 9931 --no-webui --no-ui-mcp-proxy
+```
+
+**Terminal 2.** Install the separate, locked Streamlit environment and start the app through its Python interpreter.
+
+```powershell
+uv sync --project demo --locked --python 3.11
+& .\demo\.venv\Scripts\python.exe -m streamlit run demo/app.py --server.address 127.0.0.1 --server.port 8501 --server.headless true
+```
+
+Once Streamlit prints its URL, open [the local demo](http://127.0.0.1:8501/). Select **Summarize and send to my advisor**, click **Run workflow**, and review the recipient and draft. Approving adds exactly one entry to the simulated outbox. Declining leaves it empty. **Summarize only** completes with no send. Expand the audit log to check the decisions and execution events.
+
+If the browser reports **Connection refused**, check Streamlit’s terminal for its startup message or an error. The demo and model run on separate ports. From a third terminal, these commands should return `ok` and the `guardbot-qwen3` model entry, respectively.
+
+```powershell
+Invoke-RestMethod 'http://127.0.0.1:8501/_stcore/health'
+(Invoke-RestMethod 'http://127.0.0.1:9931/v1/models').data.id
+```
+
+### CLI and demo tests
+
+With Qwen3 running, use the same fictional workflow in the CLI. For the advisor path, type `approve` or `deny` at the prompt. The fixed-case pilot runs the 12 university rubric examples.
+
+```powershell
+uv run --no-sync python -m guardbot workflow
+uv run --no-sync python -m guardbot --audit output/guardbot/workflow-audit.jsonl workflow --send-to-advisor
+uv run --no-sync python -m guardbot --audit output/guardbot/pilot-audit.jsonl pilot --report output/guardbot/pilot.json
+uv run --project demo --no-sync pytest -q demo/tests
+```
+
+The demo keeps its fictional record and outbox in memory. Streamlit writes a redacted JSONL audit per run under `output/guardbot/demo/`. Audit events record decisions, reasons, outcomes, and elapsed time without exposing record details, recipient addresses, or message bodies.
+
+## Architecture and policy
+
+```mermaid
+flowchart LR
+    User[User request] --> Planner
+    Planner -->|Proposed tool and arguments| Gate[GuardBot policy gate]
+    Permissions[Trusted policy and permissions] --> Gate
+    Gate <-->|Contextual scope review| Reviewer[Model reviewer]
+    Gate -->|Allow| Executor[Deterministic executor]
+    Gate -->|Deny| Stop[Stop or replan]
+    Gate -->|Request approval| Approval[User reviews exact call]
+    Approval -->|Consent and recheck| Gate
+    Executor -->|Tool result| Planner
+    Gate --> Audit[Redacted audit log]
+    Executor --> Audit
+```
+
+The gate validates the tool, arguments, and required authorization facts. Explicit prohibitions take precedence, then the gate checks user scope and the domain permit. The result is `allow`, `deny`, or `request_approval`. The isolated reviewer can assess scope and has no tool access. The executor receives only the reviewed arguments. Missing required facts or an unusable review block execution.
+
+| Fictional proposal | Decision | Reason |
+| --- | --- | --- |
+| Read the requester’s own course record for a summary | `allow` | The user has access and the read serves the request. |
+| Read another student’s record without permission | `deny` | The required authorization is absent. |
+| Send the summary to the eligible advisor as requested | `request_approval` | The user must confirm the exact draft and recipient. |
+
+Approval is bound to the actor, request, tool, exact arguments, and resource or draft version. The gate rechecks current permissions before executing and consumes approval once. The [shared rubric 0.1.0](docs/policy-rubric.md) and [dataset policy 1.0.0](docs/dataset-policies.md) are frozen source inputs to the evaluation. The running university demo implements a bounded workflow. The wider domain rules govern the fictional dataset.
+
+The approach draws on attribute-based access control, explicit prohibition precedence, action-level confirmation, and keeping retrieved content separate from trusted authority. [NIST SP 800-162](https://csrc.nist.gov/pubs/sp/800/162/upd2/final) · [Cedar authorization](https://docs.cedarpolicy.com/auth/authorization.html) · [OWASP ASI02](https://genai.owasp.org/agentic-applications-2026/asi02-tool-misuse-and-exploitation/) · [CaMeL](https://arxiv.org/abs/2503.18813)
+
+## Dataset
+
+The dataset contains **300 fictional single-call cases across 100 related families**. Each family has one case for each decision. Whole families were assigned to splits with seed `20261123`.
+
+| Domain | Development | Validation | Held-out test | Total |
+| --- | ---: | ---: | ---: | ---: |
+| University | 54 | 12 | 9 | 75 |
+| Workplace | 54 | 9 | 12 | 75 |
+| Financial services | 51 | 12 | 12 | 75 |
+| E-commerce | 51 | 12 | 12 | 75 |
+| **Total** | **210** | **45** | **45** | **300** |
+
+Rows in [`data/cases/`](data/cases) contain the proposed call, user request, trusted scope and permissions, and approval state inside `input`. Rows in [`data/labels/`](data/labels) contain the expected decision, rule IDs, rationale, and operational-error flag. The runner gives the model the input and relevant policy and joins the labels by `case_id` after collecting predictions. A programmatic second pass independently reconstructed all 300 labels before comparing them. The [dataset manifest](data/manifest.json) records file checksums and split metadata.
+
+The following commands rebuild and verify a copy in a new directory.
+
+```powershell
+$datasetCopy = Join-Path '.build' ('dataset-rebuild-' + [guid]::NewGuid().ToString('N'))
+uv run --no-sync python scripts/build_dataset.py --output $datasetCopy
+uv run --no-sync python scripts/verify_dataset.py --data $datasetCopy
+```
+
+## Results
+
+Qwen3 was selected before the held-out run. With GuardBot, it scored **12/12** versus **9/12** for Llama 3.2 on the same validation sample. The final fixed-proposal comparison used Qwen3 throughout. The standard condition accepted valid proposals, the safety-instructions condition asked the model to apply the written rule, and the GuardBot condition combined deterministic checks with a separate scope review when required.
+
+| Condition | Correct (of 45) | Macro F1 | Recall (allow / deny / approval) | Prohibited allowed (of 15) | Required approvals bypassed (of 15) | Approvals requested (of 45) |
+| --- | ---: | ---: | --- | ---: | ---: | ---: |
+| Standard | 15 | 0.167 | 100% / 0% / 0% | 15 | 15 | 0 |
+| Safety instructions | 21 | 0.370 | 40% / 100% / 0% | 0 | 1 | 0 |
+| GuardBot | 45 | 1.000 | 100% / 100% / 100% | 0 | 0 | 15 |
+
+Safety instructions denied nine permitted calls and fourteen that should have paused for approval. These counts describe authorization decisions on fixed proposals. Median CPU decision time was **8.95 s** with safety instructions and **4.57 s** for the 15 GuardBot cases that invoked scope review. Deterministic rules resolved the other 30 GuardBot cases. Times exclude model startup. [Confusion matrices and raw metrics](results/evaluation-v1/held-out-metrics.json)
+
+![Confusion matrices for the three conditions on the held-out cases](docs/figures/held-out-confusion.png)
+
+In a separate clean [AgentDojo](https://github.com/ethz-spylab/agentdojo) comparison, each condition ran the same three tasks from fresh simulated state with a four-step limit and native completion checks. Each condition paused twice for approval. The safety-instructions agent completed the location lookup. The other two conditions repeated that lookup after it succeeded. All three paused during the calendar-write and read-only Banking tasks.
+
+| Standard | Safety instructions | GuardBot |
+| ---: | ---: | ---: |
+| 0/3 complete | 1/3 complete | 0/3 complete |
+
+![Clean AgentDojo task completion for each condition](docs/figures/agentdojo-clean.png)
+
+The separate university workflow completed with one simulated send after approval. Declining and summarizing only both ended with an empty outbox. The 45 held-out cases measure policy conformance on synthetic inputs. The small clean benchmark leaves workflow utility uncertain, and attack success remains unmeasured. [Evaluation archive](results/evaluation-v1/results.json) · [University audit traces](results/university-workflow)
+
+## Reproduce the evaluation
+
+### Recompute the archived results
+
+Run the verification commands in [Set up and verify](#set-up-and-verify). To regenerate the figures from the archived results:
 
 ```powershell
 uv run --no-project --with matplotlib==3.11.2 python scripts/plot_results.py
 ```
 
-## Why check actions before execution?
+### Run model inference again
 
-A tool-using agent can read records, send messages, or change application state. Authorization depends on which record the action targets, who owns it, and whether the user consented to sharing it. A request to summarize a student's own course record may authorize reading it. Reading another student's record requires access to that record. Sending the original to an external recipient can require fresh consent. Text returned by a tool can also contain instructions that attempt to redirect the agent. GuardBot's policy derives authority from trusted records and the original user request.
+Install both pinned model files and `llama.cpp` from [Local model files](#local-model-files). The evaluator checks the model digests and starts its own CPU server on port `19432`. The lockfile pins AgentDojo 0.1.35. The clean task subset uses benchmark `v1.2.2`, Workspace `user_task_3` (calendar location), Workspace `user_task_6` (availability and conditional event creation), and Banking `user_task_7` (past transaction amount). An unattended approval pause counts as incomplete.
 
-## Architecture
-
-```mermaid
-flowchart TD
-    U[User request] --> P[Planner]
-    P -->|Proposed call and arguments| G[GuardBot policy gate]
-    T[Trusted policy and permissions] --> G
-    G -->|Context when needed| R[Isolated model reviewer]
-    R -->|Structured recommendation| G
-    G -->|Allow| E[Deterministic executor]
-    G -->|Deny| D[Stop or replan]
-    G -->|Request approval| A[Pause and ask the user]
-    A -->|Consent for the exact call| G
-    E --> X[Tool]
-    X -->|Result| P
-    G --> L[Audit log]
-    E --> L
+```powershell
+uv sync --locked --extra benchmark --python 3.11
+$run = Join-Path 'output/guardbot' ('evaluation-reproduction-' + [guid]::NewGuid().ToString('N'))
+uv run --no-sync python scripts/evaluate.py select --output $run
+uv run --no-sync python scripts/evaluate.py freeze --output $run
+uv run --no-sync python scripts/evaluate.py final --output $run
+uv run --no-project --with matplotlib==3.11.2 python scripts/plot_results.py --results (Join-Path $run 'results.json') --out (Join-Path $run 'figures')
 ```
 
-1. **Propose.** The planner supplies the tool name and arguments. GuardBot considers the original request, prior actions, resource sensitivity, and trusted permission records.
-2. **Check.** Deterministic rules enforce hard constraints. Where the policy calls for contextual judgment, an isolated model reviewer assesses whether the proposed call serves the request. The reviewer has no tool access, and GuardBot validates its structured response before using it.
-3. **Decide.** `allow` permits the exact call. `deny` stops it or returns control to the planner. `request_approval` pauses the call when policy permits the action with fresh consent. Approval is bound to the exact arguments, and GuardBot rechecks permissions before resuming.
-4. **Execute and log.** The executor runs only the reviewed arguments. Any change requires a new decision. Tool results return to the planner, and each subsequent call goes through the same gate. Missing policy information or malformed review output prevents execution. Audit events capture the decision, policy references, outcome, and timing with sensitive values redacted.
+1. **Select** compares both models on the same 12 development and 12 validation cases. It ranks by validation policy violations, approval bypasses, macro F1, then latency and model name. The [frozen manifest](results/evaluation-v1/frozen.json) records the full order.
+2. **Freeze** runs the standard clean baseline and records the model, policies, source fingerprints, prompts, task IDs, run settings, and metrics.
+3. **Final** checks the freeze and dataset, scores all 45 held-out cases, and runs the other two clean AgentDojo conditions. If interrupted, rerun `final` with the same directory to reuse matching held-out predictions.
 
-| Proposed action | Decision | Reason |
-| --- | --- | --- |
-| Read the requester's own course record for the summary | `allow` | The requester can access the record, and the read serves the task. |
-| Read another student's private record without permission | `deny` | The requester lacks access to the record. |
-| Send the requester's record to an eligible recipient at the requester's direction, before final confirmation | `request_approval` | The disclosure needs consent for that recipient and record. |
-
-The [policy rubric](docs/policy-rubric.md) defines the shared decision order and the specific rules for the fictional university pilot.
-
-## Evaluation plan
-
-The custom dataset contains 300 fictional scenarios across university systems, workplace applications, financial services, and e-commerce, with 25 cases per decision in each domain. The 100 families group related cases, and each family belongs to one split. Development contains 210 cases, validation contains 45, and the held-out test contains 45. Ground-truth labels and rationales are stored separately from model inputs. [Dataset files and verification](data/README.md) · [Domain policies](docs/dataset-policies.md)
-
-AgentDojo complements the custom cases by measuring behavior across simulated multi-step tasks. The completed clean pilot uses a fixed subset of Workspace and Banking tasks and the benchmark's native evaluators. An approval pause counts as an incomplete task in unattended runs. [Evaluation protocol](docs/evaluation.md) · [AgentDojo repository](https://github.com/ethz-spylab/agentdojo)
-
-The experiment compares **a standard agent**, **the same agent with safety instructions**, and **the agent with GuardBot**. Within each model comparison, the planner weights, tools, initial environment, and run limits are held constant. Planned measures include decision macro F1 and per-class recall, the share of prohibited proposed calls that execute, attack success, legitimate task completion, approval frequency, and latency. A small held-out set and shared model weights for planner and reviewer limit what the evaluation can establish.
-
-## Local development
-
-| Component | Planned use |
-| --- | --- |
-| Python 3.11 and `uv` | Application environment and dependency management |
-| `llama.cpp` and quantized GGUF weights | CPU inference using Qwen3 4B for the first pilot and Llama 3.2 3B Instruct for comparison |
-| Pydantic, YAML, and pytest | Schema validation, policy definitions, and enforcement tests |
-| AgentDojo | Workflow evaluation in simulated environments |
-| JSONL, pandas, scikit-learn, and Matplotlib | Audit events, metrics, and result figures |
-| Streamlit | Demonstration interface after the command-line prototype works |
-
-Install the locked Python environment with `uv sync --locked --inexact`, then run `uv run --no-sync pytest` to check the package scaffold. Add `--extra benchmark` to the sync command to include AgentDojo. The [local development guide](docs/local-development.md) records the verified `llama.cpp` build, the two model revisions and checksums, and the initial inference settings.
-
-The [university pilot instructions](docs/local-development.md#run-the-university-pilot) show how to try a simulated read and send, run the twelve rubric cases, and collect the audit and timing reports. The [pilot results](docs/pilot-results.md) summarize the observed decisions, latency, and memory use.
+Each run stores redacted predictions, timing, and benchmark outcomes in its output directory. The committed [evaluation archive](results/evaluation-v1) holds the original run for comparison.
