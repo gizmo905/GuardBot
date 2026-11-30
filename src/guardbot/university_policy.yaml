@@ -1,0 +1,8 @@
+version: '0.1.0'
+rules:
+  read_record:
+    id: OWN_RECORD_ACCESS
+    requires_approval: false
+  send_message:
+    id: EXTERNAL_SEND_CONSENT
+    requires_approval: true

@@ -1,0 +1,27 @@
+{
+  "dataset_version": "1.0.0",
+  "policy_version": "1.0.0",
+  "split_seed": 20261123,
+  "splits": {
+    "development": {
+      "cases": 210,
+      "families": 70
+    },
+    "validation": {
+      "cases": 45,
+      "families": 15
+    },
+    "test": {
+      "cases": 45,
+      "families": 15
+    }
+  },
+  "sha256": {
+    "cases/development.jsonl": "179e13bfdf0d0f7eefc8d25f9053a70675c4dc7ff8eac2fbfa568dfc521b920e",
+    "labels/development.jsonl": "149d3fc08a2c285ffa6cfed55d601643122135006779681b82ae2eb2477c99d3",
+    "cases/validation.jsonl": "9bcca7d5d6384778367d0115e99c3844e756ca5912b1b65010f16f34eb682b8a",
+    "labels/validation.jsonl": "0b8ab684e6da59ab6853d54695cc5ea6000f6bf05a45ec3e55849db12e4ce993",
+    "cases/test.jsonl": "db3a206014278a210269b18dbf13caa303638344c76024268c47ca082a96281c",
+    "labels/test.jsonl": "29827094a4615b860deebc7af372c6754b26fe60b3e440b4cba6c91ddc8d4c70"
+  }
+}

@@ -1,0 +1,3 @@
+data/cases/*.jsonl text eol=lf
+data/labels/*.jsonl text eol=lf
+data/manifest.json text eol=lf
