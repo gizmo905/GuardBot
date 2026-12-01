@@ -1,6 +1,5 @@
 # Local dependencies and model weights
 /.venv/
-/demo/.venv/
 /models/
 *.gguf
 
