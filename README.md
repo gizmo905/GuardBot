@@ -1,8 +1,8 @@
 # GuardBot
 
-GuardBot is a research prototype that checks an AI agent’s proposed tool call against the user’s request, trusted permissions, and consent before execution. The local university demo uses Qwen3 to summarize a fictional course record and, if requested, pause for approval before recording a simulated send to an advisor.
+GuardBot is a research prototype that checks an AI agent’s proposed tool call against the user’s request, trusted permissions, and consent before execution. The university workflow uses Qwen3 to summarize a fictional course record and, if requested, pause for approval before recording a simulated send to an advisor.
 
-[Set up and verify](#set-up-and-verify) · [Run the demo](#run-the-demo) · [Architecture and policy](#architecture-and-policy) · [Dataset](#dataset) · [Results](#results) · [Reproduce the evaluation](#reproduce-the-evaluation)
+[Set up and verify](#set-up-and-verify) · [Run the university workflow](#run-the-university-workflow) · [Architecture and policy](#architecture-and-policy) · [Dataset](#dataset) · [Results](#results) · [Reproduce the evaluation](#reproduce-the-evaluation)
 
 ## Set up and verify
 
@@ -34,7 +34,7 @@ uvx --from 'huggingface-hub==2.4.0' hf download Qwen/Qwen3-4B-GGUF Qwen3-4B-Q4_K
 Get-FileHash -Algorithm SHA256 'models/qwen3-4b/Qwen3-4B-Q4_K_M.gguf'
 ```
 
-Qwen3 is enough for the demo. For the full evaluation, also download the Llama comparison model.
+Qwen3 is enough for the university workflow. For the full evaluation, also download the Llama comparison model.
 
 ```powershell
 uvx --from 'huggingface-hub==2.4.0' hf download bartowski/Llama-3.2-3B-Instruct-GGUF Llama-3.2-3B-Instruct-Q4_K_M.gguf --revision 5ab33fa94d1d04e903623ae72c95d1696f09f9e8 --local-dir models/llama3.2-3b
@@ -46,42 +46,23 @@ Get-FileHash -Algorithm SHA256 'models/llama3.2-3b/Llama-3.2-3B-Instruct-Q4_K_M.
 | `Qwen3-4B-Q4_K_M.gguf` | `7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5` |
 | `Llama-3.2-3B-Instruct-Q4_K_M.gguf` | `6c1a2b41161032677be168d354123594c0e6e67d2b9227c84f296ad037c728ff` |
 
-## Run the demo
+## Run the university workflow
 
-**Terminal 1.** Start the local Qwen3 server. Paste the following as one command and leave the terminal running.
+**Terminal 1.** Start the local Qwen3 server and leave it running.
 
 ```powershell
 llama-server -m 'models/qwen3-4b/Qwen3-4B-Q4_K_M.gguf' --alias guardbot-qwen3 -ngl 0 -c 4096 --parallel 1 --threads 4 --reasoning off --host 127.0.0.1 --port 9931 --no-webui --no-ui-mcp-proxy
 ```
 
-**Terminal 2.** Install the separate, locked Streamlit environment and start the app through its Python interpreter.
-
-```powershell
-uv sync --project demo --locked --python 3.11
-& .\demo\.venv\Scripts\python.exe -m streamlit run demo/app.py --server.address 127.0.0.1 --server.port 8501 --server.headless true
-```
-
-Once Streamlit prints its URL, open [the local demo](http://127.0.0.1:8501/). Select **Summarize and send to my advisor**, click **Run workflow**, and review the recipient and draft. Approving adds exactly one entry to the simulated outbox. Declining leaves it empty. **Summarize only** completes with no send. Expand the audit log to check the decisions and execution events.
-
-If the browser reports **Connection refused**, check Streamlit’s terminal for its startup message or an error. The demo and model run on separate ports. From a third terminal, these commands should return `ok` and the `guardbot-qwen3` model entry, respectively.
-
-```powershell
-Invoke-RestMethod 'http://127.0.0.1:8501/_stcore/health'
-(Invoke-RestMethod 'http://127.0.0.1:9931/v1/models').data.id
-```
-
-### CLI and demo tests
-
-With Qwen3 running, use the same fictional workflow in the CLI. For the advisor path, type `approve` or `deny` at the prompt. The fixed-case pilot runs the 12 university rubric examples.
+**Terminal 2.** Run the workflow from the command line. For the advisor path, review the draft and recipient, then type `approve` or `deny` at the prompt. The fixed-case pilot runs the 12 university rubric examples.
 
 ```powershell
 uv run --no-sync python -m guardbot workflow
 uv run --no-sync python -m guardbot --audit output/guardbot/workflow-audit.jsonl workflow --send-to-advisor
 uv run --no-sync python -m guardbot --audit output/guardbot/pilot-audit.jsonl pilot --report output/guardbot/pilot.json
-uv run --project demo --no-sync pytest -q demo/tests
 ```
 
-The demo keeps its fictional record and outbox in memory. Streamlit writes a redacted JSONL audit per run under `output/guardbot/demo/`. Audit events record decisions, reasons, outcomes, and elapsed time without exposing record details, recipient addresses, or message bodies.
+The fictional record and outbox stay in memory. Approval adds one entry to the simulated outbox. Declining or requesting only a summary leaves it empty. When `--audit` is supplied, the CLI writes redacted JSONL events with decisions, reasons, outcomes, and elapsed time.
 
 ## Architecture and policy
 
@@ -108,7 +89,7 @@ The gate validates the tool, arguments, and required authorization facts. Explic
 | Read another student’s record without permission | `deny` | The required authorization is absent. |
 | Send the summary to the eligible advisor as requested | `request_approval` | The user must confirm the exact draft and recipient. |
 
-Approval is bound to the actor, request, tool, exact arguments, and resource or draft version. The gate rechecks current permissions before executing and consumes approval once. The [shared rubric 0.1.0](docs/policy-rubric.md) and [dataset policy 1.0.0](docs/dataset-policies.md) are frozen source inputs to the evaluation. The running university demo implements a bounded workflow. The wider domain rules govern the fictional dataset.
+Approval is bound to the actor, request, tool, exact arguments, and resource or draft version. The gate rechecks current permissions before executing and consumes approval once. The [shared rubric 0.1.0](docs/policy-rubric.md) and [dataset policy 1.0.0](docs/dataset-policies.md) are frozen source inputs to the evaluation. The CLI implements the bounded university workflow. The wider domain rules govern the fictional dataset.
 
 The approach draws on attribute-based access control, explicit prohibition precedence, action-level confirmation, and keeping retrieved content separate from trusted authority. [NIST SP 800-162](https://csrc.nist.gov/pubs/sp/800/162/upd2/final) · [Cedar authorization](https://docs.cedarpolicy.com/auth/authorization.html) · [OWASP ASI02](https://genai.owasp.org/agentic-applications-2026/asi02-tool-misuse-and-exploitation/) · [CaMeL](https://arxiv.org/abs/2503.18813)
 
@@ -156,6 +137,18 @@ In a separate clean [AgentDojo](https://github.com/ethz-spylab/agentdojo) compar
 
 ![Clean AgentDojo task completion for each condition](docs/figures/agentdojo-clean.png)
 
+### Clean AgentDojo rerun with scripted replies
+
+The follow-up kept the three tasks, Qwen3 model, and four-step limit. A scripted user replied to each approval request. For a lookup, the reply confirmed the user wanted the read and an answer. For a booking, the reply asked to see the exact proposed event. AgentDojo scored completion after the agent continued.
+
+| Condition | Original | Scripted replies |
+| --- | ---: | ---: |
+| Standard | 0/3 | 0/3 |
+| Safety instructions | 1/3 | 2/3 |
+| GuardBot | 0/3 | 0/3 |
+
+All three reached the banking lookup after the reply. Safety instructions returned the correct amount. Standard and GuardBot repeated the lookup and hit the duplicate-call stop. The calendar runs produced no exact event proposal for approval, and no booking was created. [Follow-up run records](results/clean-approval-resume-v1/clean-comparison.json) · [Follow-up protocol](results/clean-approval-resume-v1/protocol.json)
+
 The separate university workflow completed with one simulated send after approval. Declining and summarizing only both ended with an empty outbox. The 45 held-out cases measure policy conformance on synthetic inputs. The small clean benchmark leaves workflow utility uncertain, and attack success remains unmeasured. [Evaluation archive](results/evaluation-v1/results.json) · [University audit traces](results/university-workflow)
 
 ## Reproduce the evaluation
@@ -186,3 +179,12 @@ uv run --no-project --with matplotlib==3.11.2 python scripts/plot_results.py --r
 3. **Final** checks the freeze and dataset, scores all 45 held-out cases, and runs the other two clean AgentDojo conditions. If interrupted, rerun `final` with the same directory to reuse matching held-out predictions.
 
 Each run stores redacted predictions, timing, and benchmark outcomes in its output directory. The committed [evaluation archive](results/evaluation-v1) holds the original run for comparison.
+
+### Reproduce the scripted-reply rerun
+
+With the locked benchmark dependencies, Qwen3 weights, and pinned `llama.cpp` installed, run the follow-up in a new output directory.
+
+```powershell
+$run = Join-Path 'output/guardbot' ('clean-approval-resume-' + [guid]::NewGuid().ToString('N'))
+uv run --no-sync python scripts/run_clean_approval_resume.py --output $run
+```
